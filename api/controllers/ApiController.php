@@ -671,7 +671,7 @@ class ApiController extends Controller
         $total_product_amount = Yii::$app->request->post('total_product_amount');
         $delivery_charges = Yii::$app->request->post('delivery_charges');
         $total_amount = Yii::$app->request->post('total_amount');
-        $payment_method = Yii::$app->request->post('payment_method');
+        $payment_method = strtolower((string) Yii::$app->request->post('payment_method'));
         $payment_status = Yii::$app->request->post('payment_status'); // expected: 'paid', 'failed', 'pending'
         $transaction_id = Yii::$app->request->post('transaction_id');
 
@@ -684,6 +684,30 @@ class ApiController extends Controller
             ]);
         }
 
+        if (!in_array($payment_method, ['cod', 'razorpay'], true)) {
+            return $this->asJson(['status' => 0, 'message' => 'Invalid payment method']);
+        }
+        if (!User::findOne(['id' => $buyer_id, 'status' => User::STATUS_ACTIVE]) ||
+            !AddressDetails::findOne(['id' => $address_id, 'user_id' => $buyer_id, 'is_delete' => 0])) {
+            return $this->asJson(['status' => 0, 'message' => 'Invalid buyer or shipping address']);
+        }
+        if ($payment_method === 'cod') {
+            // Old Android clients send paid + rupees. Ignore those fields for COD.
+            $payment_status = 'pending';
+            $transaction_id = null;
+            $total_product_amount = array_sum(array_map(function ($item) {
+                return (float) $item->total_amount;
+            }, $cartItems));
+            // Match actionCartitemlist's shipping charge.
+            $delivery_charges = 49;
+            $total_amount = (int) round(($total_product_amount + $delivery_charges) * 100);
+        }
+        if ($payment_method !== 'cod' && strtolower((string) $payment_status) !== 'paid') {
+            return $this->asJson(['status' => 0, 'message' => 'Payment not completed. Order not placed.']);
+        }
+
+        $transaction = Yii::$app->db->beginTransaction();
+        try {
         // Create payment details
         $paymentdetails = new PaymentDetails();
         $paymentdetails->buyer_id = $buyer_id;
@@ -695,8 +719,8 @@ class ApiController extends Controller
         $paymentdetails->transaction_id = $transaction_id;
 
         if ($paymentdetails->save()) {
-            // Only proceed if payment status is "paid"
-            if (strtolower($payment_status) === 'paid') {
+            // COD orders are created before cash is collected.
+            if ($payment_method === 'cod' || strtolower($payment_status) === 'paid') {
                 $paymentdetails_id = $paymentdetails->id;
 
                 foreach ($cartItems as $cartItem) {
@@ -709,25 +733,34 @@ class ApiController extends Controller
                     $orderDetails->address_id = $address_id;
                     $orderDetails->product_id = $cartItem->product_id;
 
-                    $orderDetails->save();
-                    $cartItem->delete();
+                    if (!$orderDetails->save() || $cartItem->delete() !== 1) {
+                        throw new \RuntimeException('Unable to save every order item');
+                    }
                 }
 
+                $transaction->commit();
                 return $this->asJson([
                     'message' => 'Order placed successfully',
                     'status' => 1,
                 ]);
             } else {
+                $transaction->rollBack();
                 return $this->asJson([
                     'message' => 'Payment not completed. Order not placed.',
                     'status' => 0, // custom code for unpaid
                 ]);
             }
         } else {
+            $transaction->rollBack();
             return $this->asJson([
                 'message' => 'Payment details could not be saved',
                 'status' => 0,
             ]);
+        }
+        } catch (\Throwable $error) {
+            if ($transaction->isActive) $transaction->rollBack();
+            Yii::error('Checkout transaction failed: ' . get_class($error), __METHOD__);
+            return $this->asJson(['status' => 0, 'message' => 'Order could not be saved. Please check your order history before retrying.']);
         }
     }
 
