@@ -30,7 +30,13 @@ $this->params['breadcrumbs'][] = $this->title;
         'columns' => [
             ['class' => 'yii\grid\SerialColumn'],
 
-            'category_id',
+            [
+                'label' => 'Category',
+                'attribute' => 'category_id',
+                'value' => function ($model) {
+                    return $model->category ? $model->category->category_name : 'N/A';
+                },
+            ],
             'product_name',
             [
                 'attribute' => 'image',
@@ -50,9 +56,64 @@ $this->params['breadcrumbs'][] = $this->title;
                     }
                 }
             ],
+            [
+                'attribute' => 'cut_price',
+                'label' => 'Cut Price',
+            ],
             'price',
             'quantity',
-            //'status',
+            'description',
+            [
+                'attribute' => 'multiple_image',
+                'format' => 'raw',
+                'value' => function ($model) {
+                    $html = '';
+                    $images = [];
+
+                    // Decode the JSON string into an array
+                    if (!empty($model->multiple_image)) {
+                        $images = json_decode($model->multiple_image, true);
+                    }
+
+                    // Display each image
+                    if (is_array($images)) {
+                        foreach ($images as $img) {
+                            $img = trim($img);
+                            $url = Yii::getAlias('@storageUrl') . '/images/' . $img;
+
+                            $html .= \yii\helpers\Html::img($url, [
+                                'width' => '60',
+                                'height' => '60',
+                                'style' => 'margin: 3px; border-radius: 4px; border: 1px solid #ccc;',
+                            ]);
+                        }
+                    }
+
+                    return $html ?: \yii\helpers\Html::tag('span', 'No Images');
+                }
+            ],
+
+            [
+                'attribute' => 'details',
+                'format' => 'raw',
+                'value' => function ($model) {
+                    if (empty($model->details)) return '<em>No Details</em>';
+
+                    $items = [];
+                    $pairs = explode(',', $model->details);
+                    foreach ($pairs as $pair) {
+                        $parts = explode(':', $pair, 2);
+                        if (count($parts) === 2) {
+                            $label = trim($parts[0]);
+                            $value = trim($parts[1]);
+                            $items[] = "<strong>{$label}:</strong> {$value}";
+                        }
+                    }
+                    return implode('<br>', $items);
+                }
+            ],
+
+
             [
                 'class' => ActionColumn::className(),
                 'urlCreator' => function ($action, Product $model, $key, $index, $column) {

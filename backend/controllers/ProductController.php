@@ -2,6 +2,7 @@
 
 namespace backend\controllers;
 
+use common\models\Category;
 use common\models\Product;
 use common\models\ProductSearch;
 use yii\web\Controller;
@@ -9,6 +10,7 @@ use yii\web\NotFoundHttpException;
 use yii\filters\VerbFilter;
 use yii\web\UploadedFile;
 use Yii;
+use yii\helpers\ArrayHelper;
 
 /**
  * ProductController implements the CRUD actions for Product model.
@@ -40,6 +42,7 @@ class ProductController extends Controller
      */
     public function actionIndex()
     {
+
         $searchModel = new ProductSearch();
         $dataProvider = $searchModel->search($this->request->queryParams);
 
@@ -70,22 +73,49 @@ class ProductController extends Controller
     public function actionCreate()
     {
         $model = new Product();
+        $model->scenario = 'create';
+        $categories = ArrayHelper::map(
+            Category::find()->where(['is_delete' => 0])->all(),
+            'id',
+            'category_name'
+        );
 
         if ($this->request->isPost) {
             if ($model->load($this->request->post())) {
-                if (UploadedFile::getInstance($model, 'image') != '') {
+
+                // Handle single image upload
+                if (UploadedFile::getInstance($model, 'image') !== null) {
                     $upload_image = UploadedFile::getInstance($model, 'image');
                     $baseName = str_replace(' ', '-', $upload_image->baseName);
-
                     $timestamp = date('Ymd-His');
                     $image = $baseName . '-' . $timestamp . '.' . $upload_image->extension;
                     $save_path = Yii::getAlias('@storage') . '/images/' . $image;
-
                     $upload_image->saveAs($save_path);
                     $model->image = $image;
-                    if ($model->save()) {
-                        return $this->redirect(['index']);
+                }
+
+                // Handle multiple images upload
+                $multipleImages = UploadedFile::getInstances($model, 'multiple_image');
+                $multipleImageNames = [];
+
+                if (!empty($multipleImages)) {
+                    foreach ($multipleImages as $file) {
+                        $baseName = str_replace(' ', '-', $file->baseName);
+                        $timestamp = date('Ymd-His') . '-' . rand(100, 999);
+                        $filename = $baseName . '-' . $timestamp . '.' . $file->extension;
+                        $filePath = Yii::getAlias('@storage') . '/images/' . $filename;
+
+                        if ($file->saveAs($filePath)) {
+                            $multipleImageNames[] = $filename;
+                        }
                     }
+                    // Save filenames as JSON or comma-separated string
+                    $model->multiple_image = json_encode($multipleImageNames); // or implode(',', $multipleImageNames);
+                }
+
+                // Save model
+                if ($model->save()) {
+                    return $this->redirect(['index']);
                 }
             }
         } else {
@@ -94,6 +124,7 @@ class ProductController extends Controller
 
         return $this->render('create', [
             'model' => $model,
+            'categories' => $categories,
         ]);
     }
 
@@ -107,15 +138,75 @@ class ProductController extends Controller
     public function actionUpdate($id)
     {
         $model = $this->findModel($id);
+        $oldImage = $model->image;
+        $oldMultipleImages = $model->multiple_image;
 
-        if ($this->request->isPost && $model->load($this->request->post()) && $model->save()) {
-            return $this->redirect(['view', 'id' => $model->id]);
+        $model->scenario = 'update';
+
+        $categories = ArrayHelper::map(
+            Category::find()->where(['is_delete' => 0])->all(),
+            'id',
+            'category_name'
+        );
+
+        if ($this->request->isPost && $model->load($this->request->post())) {
+
+            // --- Handle Single Image ---
+            $image = UploadedFile::getInstance($model, 'image');
+            if ($image !== null) {
+                $path = str_replace(' ', '-', $image->baseName) . '-' . date('Ymd-His') . '.' . $image->extension;
+                $imgPath = Yii::getAlias('@storage') . '/images/' . $path;
+
+                if ($image->saveAs($imgPath)) {
+                    $model->image = $path;
+
+                    // Remove old image
+                    $oldImagePath = Yii::getAlias('@storage') . '/images/' . $oldImage;
+                    if ($oldImage && file_exists($oldImagePath)) {
+                        @unlink($oldImagePath);
+                    }
+                } else {
+                    $model->image = $oldImage;
+                }
+            } else {
+                $model->image = $oldImage;
+            }
+
+            // --- Handle Multiple Images ---
+            $multipleImages = UploadedFile::getInstances($model, 'multiple_image');
+            $multipleImageNames = [];
+
+            if (!empty($multipleImages)) {
+                foreach ($multipleImages as $file) {
+                    $baseName = str_replace(' ', '-', $file->baseName);
+                    $timestamp = date('Ymd-His') . '-' . rand(100, 999);
+                    $filename = $baseName . '-' . $timestamp . '.' . $file->extension;
+                    $filePath = Yii::getAlias('@storage') . '/images/' . $filename;
+
+                    if ($file->saveAs($filePath)) {
+                        $multipleImageNames[] = $filename;
+                    }
+                }
+
+                // Save new images list
+                $model->multiple_image = json_encode($multipleImageNames);
+            } else {
+                // Keep old multiple image JSON
+                $model->multiple_image = $oldMultipleImages;
+            }
+
+            if ($model->save()) {
+                return $this->redirect(['index', 'id' => $model->id]);
+            }
         }
 
         return $this->render('update', [
             'model' => $model,
+            'categories' => $categories,
         ]);
     }
+
+
 
     /**
      * Deletes an existing Product model.
